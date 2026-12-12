@@ -41,6 +41,8 @@ const QUOTES = [
 
 /* ---------- small helpers ---------- */
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const RS_STEPS = [1, 0.85, 0.72, 0.6];
+const EDGE_STYLE = [['rgba(214,230,246,0.22)', 0.8], ['rgba(255,214,160,0.6)', 0.8], ['rgba(235,232,224,0.2)', 0.8], ['rgba(255,214,160,0.8)', 1.2]];
 function rng(seed) {
   let a = seed >>> 0;
   return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -262,7 +264,9 @@ class GalaxyView extends ItemView {
     this.stars = new Map();
     this.sys = new Map();
     this.time = 0; this.raf = 0; this.lastT = 0; this.nextDraw = 0;
-    this.W = 0; this.H = 0; this.dpr = 1;
+    this.W = 0; this.H = 0; this.dpr = 1; this.rs = 1; this.rk = 1;
+    this.eBack = [[], [], [], []]; this.eFront = [[], [], [], []];
+    this.manyMoons = false; this.preAvg = 0; this.noDown = 0; this.rsI = 0; this.perfT = 0; this.perfN = 0; this.perfSum = 0; this.slowRuns = 0; this.fastRuns = 0; this.upNeed = 8; this.lastUp = 0; this.tuneHold = 0;
     this.cam = { yaw: 0.6, pitch: 1.05, dist: F * 3.2, tyaw: 0.6, tpitch: 0.36, tdist: F, tx: 0, ty: 0, tz: 0, ttx: 0, tty: 0, ttz: 0, follow: null };
     this.selected = null; this.hovered = null; this.matched = null;
     this.mst = [];
@@ -350,7 +354,7 @@ class GalaxyView extends ItemView {
     this.layout();
     this.syncStars(true);
     this.updateGreeting(true);
-    this.lastT = performance.now(); this.fpsT = this.lastT;
+    this.lastT = performance.now(); this.fpsT = this.lastT; this.tuneHold = this.lastT + 3000;
     const frame = (now) => { this.raf = window.requestAnimationFrame(frame); this.frame(now); };
     this.raf = window.requestAnimationFrame(frame);
     if (this.pendingFly) { const g = this.pendingFly; this.pendingFly = null; this.flyToSystem(g); }
@@ -704,8 +708,13 @@ class GalaxyView extends ItemView {
     if (W < 4 || H < 4) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const same = W === this.W && H === this.H && dpr === this.dpr && this.detailKey === this.detail;
+    if (!same) {
+      // A new size or screen starts the resolution tuning afresh.
+      this.noDown = 0; this.preAvg = 0; this.slowRuns = 0; this.fastRuns = 0; this.tuneHold = performance.now() + 2500;
+      if (dpr !== this.dpr) { this.rsI = 0; this.rs = 1; }
+    }
     this.W = W; this.H = H; this.dpr = dpr; this.detailKey = this.detail;
-    this.canvas.width = Math.round(W * dpr); this.canvas.height = Math.round(H * dpr);
+    this.fitCanvas();
     if (same && this.gal) return;
     const narrow = W < 800;
     this.cx = W / 2; this.cy = H / 2 + (narrow ? 30 : 10);
@@ -713,6 +722,15 @@ class GalaxyView extends ItemView {
     this.minR = this.rBH * 4.4;
     this.maxR = Math.max(this.minR + 60, Math.min(W * 0.46, H * 0.62));
     this.buildSky(); this.genGalaxy(); this.genDisk(); this.genLens();
+  }
+
+  // The canvas holds W x H CSS pixels at dpr x rs pixels each (never fewer than one per CSS pixel); it is only
+  // resized when that actually changes, because resizing throws the backing store away.
+  fitCanvas() {
+    this.rk = Math.max(1, this.dpr * this.rs);
+    const cw = Math.round(this.W * this.rk), ch = Math.round(this.H * this.rk);
+    if (this.canvas.width !== cw) this.canvas.width = cw;
+    if (this.canvas.height !== ch) this.canvas.height = ch;
   }
 
   syncStars(first, born) {
@@ -757,6 +775,8 @@ class GalaxyView extends ItemView {
     });
     this.stars.forEach((s, id) => { if (!m.nodes.has(id)) this.stars.delete(id); });
     if (this.selected && !this.stars.has(this.selected)) this.select(null);
+    let moonTotal = 0; this.stars.forEach((s) => { moonTotal += s.moons.length; });
+    this.manyMoons = moonTotal > 2500;
 
     // Faint threads inside each system: a minimum spanning tree over unit offsets (rotation-invariant).
     this.mst = [];
@@ -803,7 +823,7 @@ class GalaxyView extends ItemView {
     const vg = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.8);
     vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.65)'); g.fillStyle = vg; g.fillRect(0, 0, W, H);
     this.skyLo = document.createElement('canvas'); this.skyLo.width = lw; this.skyLo.height = lh; this.skyG = this.skyLo.getContext('2d'); this.skyKey = null;
-    this.hazeC = document.createElement('canvas'); this.hazeC.width = lw; this.hazeC.height = lh; this.hazeG = this.hazeC.getContext('2d');
+    this.hazeC = document.createElement('canvas'); this.hazeC.width = lw; this.hazeC.height = lh; this.hazeG = this.hazeC.getContext('2d'); this.hazeKey = null;
     this.skyCols = []; for (let i = 0; i < 5; i++) this.skyCols.push('rgba(236,230,218,' + (0.18 + i * 0.17) + ')');
     this.skyPts = [[], [], [], [], []];
     this.spriteCache = {};
@@ -1051,6 +1071,9 @@ class GalaxyView extends ItemView {
     const ctx = this.ctx, reduce = this.reduce, sel = s.id === this.selected, hov = s.id === this.hovered;
     const dim = this.matched && !this.matched.has(s.id);
     const sc = reduce ? 1 : easeOutBack(s.vis), rad = s.rad * Math.max(0.05, sc);
+    // Glow, spikes, moons and rings all stay within 12 radii (plus a margin), so a star beyond that is invisible.
+    const M = rad * 12 + 40;
+    if (s.x < -M || s.x > this.W + M || s.y < -M || s.y > this.H + M) return;
     let pulse = 0;
     if (s.pulseAt) { const f = (now - s.pulseAt) / 2600; if (f >= 0 && f < 1) pulse = 1 - f; else s.pulseAt = 0; }
     const tw = reduce ? 1 : 1 + 0.07 * Math.sin(this.time * s.twf + s.tw) + 0.04 * Math.sin(this.time * 5.1 + s.tw * 2);
@@ -1060,20 +1083,32 @@ class GalaxyView extends ItemView {
     ctx.drawImage(spr.c, s.x - Rg, s.y - Rg, Rg * 2, Rg * 2);
     if (!dim && (rad * s.mag > 3.4 || sel || hov)) {
       const sl = rad * (4.5 + 3 * (s.mag - 0.75) + s.moons.length * 0.35) * tw;
-      [[1, 0], [0, 1]].forEach(([dx, dy]) => {
-        const sg = ctx.createLinearGradient(s.x - dx * sl, s.y - dy * sl, s.x + dx * sl, s.y + dy * sl);
+      for (let k = 0; k < 2; k++) {
+        const dx = 1 - k, dy = k, sg = ctx.createLinearGradient(s.x - dx * sl, s.y - dy * sl, s.x + dx * sl, s.y + dy * sl);
         sg.addColorStop(0, 'rgba(' + spr.rgb + ',0)'); sg.addColorStop(0.5, 'rgba(255,255,255,0.75)'); sg.addColorStop(1, 'rgba(' + spr.rgb + ',0)');
         ctx.strokeStyle = sg; ctx.lineWidth = 0.9; ctx.beginPath(); ctx.moveTo(s.x - dx * sl, s.y - dy * sl); ctx.lineTo(s.x + dx * sl, s.y + dy * sl); ctx.stroke();
-      });
+      }
     }
     ctx.globalCompositeOperation = 'source-over';
-    // moons: one per link, up to eight
-    if (s.moons.length && !dim) {
+    // moons: one per link, up to eight (each its own circle so the edges stay crisp)
+    const nm = s.moons.length;
+    if (nm && !dim) {
       ctx.fillStyle = 'rgba(240,236,228,0.8)';
-      s.moons.forEach((q) => {
-        const a = q.a + this.time * q.w, mr = rad + 6 + q.r * 14 * Math.min(1.6, s.ps);
-        ctx.beginPath(); ctx.arc(s.x + Math.cos(a) * mr, s.y + Math.sin(a) * mr * 0.7, 0.6 + q.z * 0.9, 0, TAU); ctx.fill();
-      });
+      const sp = Math.min(1.6, s.ps);
+      if (this.manyMoons) {
+        // A very large galaxy: fill a star's moons as one path (a lot cheaper), a touch larger to match the weight.
+        ctx.beginPath();
+        for (let i = 0; i < nm; i++) {
+          const q = s.moons[i], a = q.a + this.time * q.w, mr = rad + 6 + q.r * 14 * sp, mx = s.x + Math.cos(a) * mr, my = s.y + Math.sin(a) * mr * 0.7, md = 0.75 + q.z * 0.9;
+          ctx.moveTo(mx + md, my); ctx.arc(mx, my, md, 0, TAU);
+        }
+        ctx.fill();
+      } else {
+        for (let i = 0; i < nm; i++) {
+          const q = s.moons[i], a = q.a + this.time * q.w, mr = rad + 6 + q.r * 14 * sp;
+          ctx.beginPath(); ctx.arc(s.x + Math.cos(a) * mr, s.y + Math.sin(a) * mr * 0.7, 0.6 + q.z * 0.9, 0, TAU); ctx.fill();
+        }
+      }
     }
     // birth: an expanding ring when a note is created
     if (s.flash && !reduce) {
@@ -1090,18 +1125,23 @@ class GalaxyView extends ItemView {
       ctx.beginPath(); ctx.arc(s.x, s.y, rad + 16 + s.moons.length, 0, TAU); ctx.stroke(); ctx.restore();
     }
     ctx.globalAlpha = 1;
-  }
-  drawEdges(list) {
-    const ctx = this.ctx, sel = this.selected;
-    list.forEach(([A, B, kind]) => {
-      const al = Math.min(1, 0.45 + 0.55 * (A.fog + B.fog) / 2) * Math.min(A.vis, B.vis);
-      if (al <= 0.01) return;
-      const hot = A.id === sel || B.id === sel;
-      if (this.matched && !(this.matched.has(A.id) && this.matched.has(B.id))) ctx.globalAlpha = al * 0.25; else ctx.globalAlpha = al;
-      if (kind === 0) { ctx.strokeStyle = hot ? 'rgba(255,214,160,0.6)' : 'rgba(214,230,246,0.22)'; ctx.lineWidth = 0.8; }
-      else { ctx.strokeStyle = hot ? 'rgba(255,214,160,0.8)' : 'rgba(235,232,224,0.2)'; ctx.lineWidth = hot ? 1.2 : 0.8; }
-      ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
-    });
+  }  // lists[g] holds flat star pairs for four looks: 0 thread, 1 selected thread, 2 link, 3 selected link.
+  // The style is set once per look rather than once per line, and lines that cannot reach the screen are skipped.
+  drawEdges(lists) {
+    const ctx = this.ctx, matched = this.matched, W = this.W, H = this.H;
+    for (let g = 0; g < 4; g++) {
+      const q = lists[g]; if (!q.length) continue;
+      ctx.strokeStyle = EDGE_STYLE[g][0]; ctx.lineWidth = EDGE_STYLE[g][1];
+      for (let j = 0; j < q.length; j += 2) {
+        const A = q[j], B = q[j + 1];
+        if ((A.x < 0 && B.x < 0) || (A.y < 0 && B.y < 0) || (A.x > W && B.x > W) || (A.y > H && B.y > H)) continue;
+        const al = Math.min(1, 0.45 + 0.55 * (A.fog + B.fog) / 2) * Math.min(A.vis, B.vis);
+        if (al <= 0.01) continue;
+        ctx.globalAlpha = matched && !(matched.has(A.id) && matched.has(B.id)) ? al * 0.25 : al;
+        ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+      }
+      q.length = 0;
+    }
     ctx.globalAlpha = 1;
   }
   drawLabels(hole) {
@@ -1140,18 +1180,43 @@ class GalaxyView extends ItemView {
 
   /* ---------- frame ---------- */
   frame(now) {
-    if (!this.W || document.hidden || !this.canvas.isShown() || this.canvas.offsetParent === null) { this.lastT = now; this.nextDraw = 0; return; }
+    if (!this.W || document.hidden || !this.canvas.isShown() || this.canvas.offsetParent === null) { this.lastT = now; this.nextDraw = 0; this.perfT = 0; return; }
     const FRAME_MS = 1000 / 60;
     if (now < this.nextDraw - 3) return;
     this.nextDraw = (this.nextDraw && now - this.nextDraw < FRAME_MS * 2) ? this.nextDraw + FRAME_MS : now + FRAME_MS;
-    const dt = Math.min(0.05, (now - this.lastT) / 1000); this.lastT = now;
+    const gap = now - this.lastT, dt = Math.min(0.05, gap / 1000); this.lastT = now;
     this.fpsN++; if (now - this.fpsT >= 500) { this.$fps.setText(String(Math.round(this.fpsN * 1000 / (now - this.fpsT)))); this.fpsN = 0; this.fpsT = now; }
     if (!this.reduce) this.time += dt;
+    this.tune(now, gap);
     this.draw(now, dt);
   }
+  // Dynamic resolution for high-density screens: if the galaxy cannot hold about 40 frames a second, trim the extra
+  // pixel density (never below one pixel per CSS pixel, so text and lines stay as sharp as a normal screen), and go
+  // back up once the machine has coped for a good while. If trimming does not help, it is left alone until a resize.
+  tune(now, gap) {
+    if (!this.perfT) { this.perfT = now; this.perfN = 0; this.perfSum = 0; return; }
+    this.perfN++; this.perfSum += Math.min(gap, 200);
+    if (now - this.perfT < 1000) return;
+    const avg = this.perfSum / this.perfN; this.perfT = now; this.perfN = 0; this.perfSum = 0;
+    if (now < this.tuneHold) return;
+    if (this.preAvg) {
+      // First reading after a step down: if it barely helped, the machine is limited by something else, so keep the sharpness.
+      const pre = this.preAvg; this.preAvg = 0;
+      if (avg > pre * 0.88) { this.noDown = Infinity; this.setScale(this.rsI - 1, now); return; }
+    }
+    if (avg > 25) { this.slowRuns++; this.fastRuns = 0; } else if (avg < 19) { this.fastRuns++; this.slowRuns = 0; } else { this.slowRuns = 0; this.fastRuns = 0; }
+    if (this.slowRuns >= 2 && this.rsI < RS_STEPS.length - 1 && this.dpr * RS_STEPS[this.rsI + 1] >= 1 && now >= this.noDown) {
+      if (now - this.lastUp < 30000) this.upNeed = Math.min(64, this.upNeed * 2);
+      this.setScale(this.rsI + 1, now); this.preAvg = avg;
+    } else if (this.fastRuns >= this.upNeed && this.rsI > 0) { this.lastUp = now; this.setScale(this.rsI - 1, now); }
+  }
+  setScale(i, now) {
+    this.rsI = i; this.rs = RS_STEPS[i]; this.slowRuns = 0; this.fastRuns = 0; this.tuneHold = now + 3000;
+    this.fitCanvas();
+  }
   draw(now, dt) {
-    const ctx = this.ctx, c = this.cam, reduce = this.reduce, dpr = this.dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    const ctx = this.ctx, c = this.cam, reduce = this.reduce, rk = this.rk;
+    ctx.setTransform(rk, 0, 0, rk, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
     const ck = reduce ? 1 : 1 - Math.exp(-dt * 2.2), ckr = reduce ? 1 : 1 - Math.exp(-dt * 10);
     if (this.plugin.settings.autoRotate && !this.dragging && !reduce) c.tyaw += dt * 0.035;
     this.tourStep(dt);
@@ -1173,7 +1238,9 @@ class GalaxyView extends ItemView {
     if (hOk) this.computeDisk(reduce ? 0 : dt, hx, hy, hr, hz);
     ctx.globalCompositeOperation = 'lighter'; this.flush(this.galBack, this.galColors); ctx.globalCompositeOperation = 'source-over';
 
-    const back = [], front = [], push = (A, B, kind) => { if (!A || !B || !A.on || !B.on) return; ((A.vz + B.vz) / 2 < hz ? back : front).push([A, B, kind]); };
+    const back = this.eBack, front = this.eFront, sel = this.selected;
+    for (let g = 0; g < 4; g++) { back[g].length = 0; front[g].length = 0; }
+    const push = (A, B, kind) => { if (!A || !B || !A.on || !B.on) return; ((A.vz + B.vz) / 2 < hz ? back : front)[kind * 2 + (A.id === sel || B.id === sel ? 1 : 0)].push(A, B); };
     this.mst.forEach(([a, b]) => push(this.stars.get(a), this.stars.get(b), 0));
     const links = this.plugin.model.links;
     for (let i = 0, n = Math.min(links.length, 4000); i < n; i++) push(this.stars.get(links[i][0]), this.stars.get(links[i][1]), 1);
