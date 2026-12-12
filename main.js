@@ -68,11 +68,11 @@ function sysHue(name, plugin) {
   if (plugin && name === plugin.memorySystem()) return 34;
   return Math.round(hash01(name + 'hue') * 360);
 }
+const lastPicked = {};
 function pickFresh(pool, key, id) {
-  let last = '';
-  try { last = window.localStorage.getItem(key) || ''; } catch (e) { last = ''; }
+  const last = lastPicked[key] || '';
   const opts = pool.filter((x) => id(x) !== last), pick = opts[Math.floor(Math.random() * opts.length)] || pool[0];
-  try { window.localStorage.setItem(key, id(pick)); } catch (e) { /* storage unavailable */ }
+  lastPicked[key] = id(pick);
   return pick;
 }
 function greetingPool() {

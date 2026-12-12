@@ -11,7 +11,7 @@
   --lxp-ember: #ffb24d;
   --lxp-live: #7ee0b0;
   --lxp-font: "Geist", "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --lxp-mono: "Geist Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
+  --lxp-mono: "Geist Mono", "JetBrains Mono", "Cascadia Code", monospace;
 }
 
 /* ---------- Galaxy view ---------- */
@@ -442,7 +442,7 @@
 .lx-stat-k { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- Status bar ---------- */
-.lx-status { font-family: var(--lxp-mono, ui-monospace, monospace); letter-spacing: 0.04em; }
+.lx-status { font-family: var(--lxp-mono, monospace); letter-spacing: 0.04em; }
 
 /* ---------- Motion ---------- */
 @keyframes lx-fade-up {
